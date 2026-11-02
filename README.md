@@ -1,6 +1,6 @@
-# Rytm Switcher v0.1 — Max for Live device for the Analog Rytm MKII
+# Rytm Switcher v0.2 — Max for Live device for the Analog Rytm MKII
 
-Folder: `~/Desktop/Rytm Switcher/`. Installed device: `User Library/Presets/MIDI Effects/Max MIDI Effect/Rytm Switcher/Rytm Switcher.amxd`
+Repo: `~/github/RytmSwitcher` (imported 2026-11-03 from `~/Desktop/Rytm Switcher/`, which is now superseded). Installed device: `User Library/Presets/MIDI Effects/Max MIDI Effect/Rytm Switcher/Rytm Switcher.amxd`
 (+ `rytmswitcher.js`, which must stay beside the .amxd). Separate from Octatrack Bridge; nothing is shared at run time.
 
 **Scope of v0.1:** switch patterns and kits inside the project currently loaded on the unit, with the unit's real state read back.
@@ -32,7 +32,7 @@ No sound editing, no sample transfer, no audio routing.
 | Control | What it does |
 |---|---|
 | **BANK A–H / PTN 1–16** (parameters, automatable) | choose the pattern. Bank and pattern changes within 25 ms send **one** Program Change, so automation that moves both does not glitch through an intermediate pattern. |
-| **16 dots** under the pattern tab | green = loaded on the unit, orange = queued (sent, unit has not switched yet), dim = unused pattern (known after a scan), grey = other |
+| **16 dots** under the pattern tab | green = loaded on the unit, amber = queued (sent, unit has not switched yet), dark = unused pattern (known after a scan), grey = other, **hollow green** = last-known loaded pattern while the Rytm is not connected (assumed). Key in the header row. |
 | **ACTIVE line** | loaded pattern and loaded kit (slot + name), as read from the unit |
 | **QUEUED line** | `QUEUED B03 — waiting…` until the unit reports the pattern, then `in sync`; after 20 s without confirmation it says so and names the two usual causes |
 | **third line** | the loaded pattern's own kit (from its link), scan progress, PC channel, enabled options |
@@ -43,6 +43,9 @@ No sound editing, no sample transfer, no audio routing.
 | **Kit menu / Kit #** (Kit # is the automatable parameter) | choose a kit by name or number |
 | **LOAD KIT → WORK BUFFER** | the sysex route described above |
 | **AUTO-LOAD** | load whenever Kit # changes (UI or automation). Off by default. |
+| **TRANSPORT strip** (right edge, same order as the other Avocado devices) | RUN lamp (red while Live plays), **BPM** (18 px, two-way with Live's tempo; not stored, not automatable), **bar.beat** of Live's transport, and the **state word**: IN SYNC (green), QUEUED (amber), SELECTED / NOT CONFIRMED (hollow amber), NO RYTM / ARMING / WAITING (hollow grey). No SYNC BPM / SYNC RUN / RESYNC: this device sends no clock or start/stop; the Rytm follows Live through Live's own MIDI sync settings. |
+| **PERF VIEW** | opens a floating window (`[pcontrol]` → `[p perf]`, `window flags float` set at load): active and queued pattern and BPM at 48 px, bar.beat 32 px, state word, RUN lamp, kit, and the 16 dots of the bank at 24 px. Untested in Live: reload/Freeze behaviour and window placement are unknown. |
+| **Push / Move bank** "Switcher" | Bank, Pattern, NotesToPattern, PC Channel, Kit, AutoKit (GUI order). Written with `[live.banks]` on every load (`new` when the device has no bank, `edit` otherwise). |
 | **Grey overlay + NOT CONNECTED** | shown while the Rytm is not connected; controls stay usable underneath. Every 2 s `[midiinfo]` lists the MIDI ports; connected = a port named \*rytm\* (CoreMIDI name `Elektron Analog Rytm MKII`, matched on "rytm" because the Octatrack is also "Elektron …"), or a Rytm sysex reply within the last 6 s. If Max lists no hardware ports at all, only the replies count. Clears by itself on reconnect. |
 
 **Transmission policy.** Nothing is sent when the device loads, when the set loads, or when a preset is restored. 0.8 s after loading it arms itself
@@ -59,8 +62,15 @@ the unit's panel arrive as Program Change and move the UI without being echoed b
 
 ## Files and tests
 
-- `build_rytm_switcher.py` — generates the .maxpat/.amxd and installs it: `python3 build_rytm_switcher.py`
-- `rytmswitcher.js` — all logic (ES5 for Max's js object); `node tests/rytmswitcher_test.js` runs 42 checks with Max shimmed (all pass)
+- `build_rytm_switcher.py` — generates the .maxpat/.amxd and installs it: `python3 build_rytm_switcher.py` (`--no-install` to only write).
+  Importing it has no side effects; `build()` returns the patcher dict.
+- `rytmswitcher.js` — all logic (ES5 for Max's js object), including the colour language (`STYLE`) and change-only display
+  (a UI message is sent only when its content changed; `repaint` re-sends everything). `node tests/rytmswitcher_test.js`
+  runs the logic checks with Max shimmed.
+- `python3 -m unittest tests/test_layout.py` — presentation geometry: inside the device and a zone, no overlaps, text ≥ 9 px,
+  controls ≥ 16 px tall, LEDs r ≥ 3.5, static text fits, Push bank names are Automated parameters, every js display
+  selector is routed. The same for the PERF window.
+- `python3 tools/preview.py [dir]` — renders device and PERF window to SVG/PNG in a busy demo state (default `/tmp/rytm-switcher-preview`).
 - `rytm_verify.py` — probe / kits / links / pc / kitload against the connected unit (uses the Octatrack Bridge midienv:
   `~/.claude/jobs/ba686aeb/tmp/midienv/bin/python rytm_verify.py probe`). `kitload N` backs the work-buffer kit up first; `kitload restore` undoes it.
 - `verification/` — today's raw test logs and the work-buffer kit dump captured before the kit test (`…kit5_workbuffer_as_found.syx`, the unit's unsaved KIT 5 state at 2026-10-25, restored afterwards).
