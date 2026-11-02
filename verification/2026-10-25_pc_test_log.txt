@@ -1,0 +1,19 @@
+BEFORE: pattern WB nr=5 (kit field 4); kit WB nr=4 name='KIT 5'
+TEST 1: send PC 6 on ch 14
+  +   136 ms  pattern WB header nr=6 kit field=4
+  after: kit WB nr=4 name='KIT 5'
+TEST 1b: send PC 5 back
+  +   147 ms  pattern WB header nr=5 kit field=4
+Traceback (most recent call last):
+  File "/Users/avocadoshnitzel/.claude/jobs/aa7f8349/tmp/rytm_write_test.py", line 28, in <module>
+    L(f"TEST 1b: send PC {pat_nr} back"); out.send(mido.Message('program_change',channel=PC_CH,program=pat_nr)); watch(8,pat_nr)
+                                                                                                                 ^^^^^^^^^^^^^^^
+  File "/Users/avocadoshnitzel/.claude/jobs/aa7f8349/tmp/rytm_write_test.py", line 21, in watch
+    last_poll=time.time(); _,nr,k=qwb('pat')
+                                  ^^^^^^^^^^
+  File "/Users/avocadoshnitzel/.claude/jobs/aa7f8349/tmp/rytm_write_test.py", line 10, in qwb
+    return d, d[8], (raw[4:19].split(b'\0')[0].decode('ascii','replace') if what=='kit' else raw[0x3325])
+                                                                                             ~~~^^^^^^^^
+IndexError: index out of range
+
+[exited with code 144]

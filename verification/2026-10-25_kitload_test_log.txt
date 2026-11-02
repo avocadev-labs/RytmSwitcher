@@ -1,0 +1,6 @@
+BEFORE: kit WB nr=4 'KIT 5'; pattern WB nr=5 kit field=4
+TEST 2: flash kit 0 ('KIT 1') sent as 0x58 dump, nr byte=0 -> after 75 ms kit WB nr=4 name='KIT 1'
+        pattern WB nr=5 kit field=4
+RESTORE: original WB kit re-sent -> after 194 ms kit WB nr=4 name='KIT 5'; pattern WB nr=5 kit field=4
+
+[exited with code 144]
