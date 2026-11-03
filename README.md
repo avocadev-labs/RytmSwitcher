@@ -1,5 +1,12 @@
 # Rytm Switcher v0.1 — Max for Live device for the Analog Rytm MKII
 
+**Status:** v0.1 on this branch. The newer v0.2 (readable fonts, TRANSPORT strip, PERF VIEW window) is on branch
+`visibility` and is the installed build; `main` lags behind it. Panel renders in Live; MIDI not yet tested end to end.
+
+**Build/install:** `python3 build_rytm_switcher.py` (add `--no-install` to only generate). Tests: `node tests/rytmswitcher_test.js`.
+**Requirements:** macOS, Ableton Live with Max for Live, Python 3 and Node; Analog Rytm MKII over USB with PRG CH RECEIVE on.
+
+
 Folder: `~/Desktop/Rytm Switcher/`. Installed device: `User Library/Presets/MIDI Effects/Max MIDI Effect/Rytm Switcher/Rytm Switcher.amxd`
 (+ `rytmswitcher.js`, which must stay beside the .amxd). Separate from Octatrack Bridge; nothing is shared at run time.
 
