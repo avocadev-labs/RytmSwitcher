@@ -41,21 +41,21 @@ eq(uiMsgs("kititem").length, 128, "menu rebuilt with 128 items after the last re
 rs.chan(14); log.length = 0; rs.bank(1); rs.pattern(2); rs.flushTimers();
 eq(midiOut(), [0xCD, 18], "bank B + pattern 3 -> one PC 18 on ch 14");
 eq(rs.S.pending, true, "change is pending until the unit reports pattern 18 loaded");
-log.length = 0; rs.refresh(); eq(uiMsgs("l2")[0][2].indexOf("QUEUED  B03") === 0, true, "line 2 says QUEUED B03");
-eq(uiMsgs("dot2")[0][2], 2, "dot 3 of bank B = queued (2)");
+log.length = 0; rs.repaint(); eq(uiMsgs("l2")[0][2].indexOf("QUEUED  B03") === 0, true, "line 2 says QUEUED B03");
+eq(rs.dotState(2), 2, "dot 3 of bank B = queued (2)");
 
 // 5. the pending poll asks for the work-buffer pattern; a reply with nr 18 confirms, its kit field is recorded
 log.length = 0; rs.S.lastPoll.pat = 0; rs.tick();
 eq(midiOut().slice(6, 9), [0x6A, 1, 1], "pending -> work-buffer pattern request 0x6A");
 midi(dump(0x5A, 18, patRaw(7)));
 eq([rs.S.active.ptn, rs.S.pending, rs.S.links[18]], [18, false, 7], "reply nr 18 -> active B03, pending cleared, linked kit 8 recorded");
-log.length = 0; rs.refresh();
-eq(uiMsgs("dot2")[0][2], 1, "dot 3 = loaded (1)");
+log.length = 0; rs.repaint();
+eq(rs.dotState(2), 1, "dot 3 = loaded (1)");
 eq(uiMsgs("l2")[0][2], "in sync", "line 2: in sync");
 eq(uiMsgs("l3")[0][2].indexOf("pattern's own kit: 8 KIT 8") >= 0, true, "line 3 names the pattern's own kit");
 
 // 6. a work-buffer kit dump (ours or Overbridge's) sets the active kit
-midi(dump(0x58, 7, kitRaw("KIT 8"))); log.length = 0; rs.refresh();
+midi(dump(0x58, 7, kitRaw("KIT 8"))); log.length = 0; rs.repaint();
 eq(uiMsgs("l1")[0][2], "ACTIVE  B03    kit 8  KIT 8", "line 1 shows the active pattern and kit");
 
 // 7. the unit reports a panel pattern change by Program Change -> followed, not re-sent
@@ -67,9 +67,9 @@ midi(dump(0x58, 1, kitRaw("KIT 2")));
 midi([0xC0, 40]); eq(rs.S.active.ptn, 33, "PC on another channel ignored");
 
 // 8. unused pattern: kit field 255 -> empty dot
-midi(dump(0x5A, 33, patRaw(255))); log.length = 0; rs.refresh();
-eq(uiMsgs("dot1")[0][2], 1, "loaded pattern dot wins over empty");
-rs.S.active.ptn = 34; rs.refresh(); log.length = 0; rs.refresh(); eq(uiMsgs("dot1")[0][2], 3, "empty pattern dot = 3 when not loaded");
+midi(dump(0x5A, 33, patRaw(255))); log.length = 0; rs.repaint();
+eq(rs.dotState(1), 1, "loaded pattern dot wins over empty");
+rs.S.active.ptn = 34; eq(rs.dotState(1), 3, "empty pattern dot = 3 when not loaded");
 
 // 9. kit load: request flash kit, reply comes back, re-sent with byte 5 = 0x58, then the work buffer is re-read
 rs.kit(3); log.length = 0; rs.loadkit();
@@ -122,6 +122,48 @@ eq([c.ins.length, c.outs.length], [0, 0], "lists reset for the next poll");
 log.length = 0; c.lastReply = 17000; rs.pollPorts(18000); eq(connMsgs(), [], "empty lists but a fresh reply -> stays connected");
 log.length = 0; rs.pollPorts(24000); eq(connMsgs(), [0], "empty lists and no reply for 7 s -> conn 0");
 midi(dump(0x58, 1, kitRaw("KIT 2"))); eq(c.lastReply > 0, true, "a Rytm sysex reply refreshes lastReply");
+
+// 15. change-only display: a second refresh with nothing changed sends nothing; repaint() re-sends everything
+log.length = 0; rs.repaint(); var full = log.filter(function (m) { return m[0] === 1; }).length;
+log.length = 0; rs.refresh();
+eq([full > 40, log.filter(function (m) { return m[0] === 1; }).length], [true, 0], "repaint sends the full state, an unchanged refresh sends nothing");
+
+// 16. colour language on the dots: loaded green solid, queued amber, assumed (disconnected) = hollow green
+function lastStyle(sel, name) { var m = log.filter(function (x) { return x[0] === 1 && x[1] === sel && x[2] === name; }); return m.length ? m[m.length - 1].slice(3) : null; }
+rs.S.conn.shown = true; rs.S.pending = false; rs.S.req.bank = 2; rs.S.active.ptn = 33; log.length = 0; rs.repaint();
+eq([lastStyle("dot1", "set"), lastStyle("dot1", "textcolor")], [[rs.DOT.solid], rs.STYLE.green.concat([1])], "loaded dot = solid green");
+rs.S.conn.shown = false; log.length = 0; rs.refresh();
+eq([rs.dotState(1), lastStyle("dot1", "set")], [4, [rs.DOT.hollow]], "Rytm disconnected -> the loaded dot turns hollow (assumed)");
+eq(lastStyle("dot0", "set"), null, "…and only the dot that changed is re-sent");
+
+// 17. state word for the strip / PERF window
+function word() { var w = rs.stateWord(); return [w.word, w.colour, w.hollow]; }
+eq(word(), ["NO RYTM", "grey", true], "disconnected -> NO RYTM, hollow grey");
+rs.S.conn.shown = true; rs.S.req.ptn = 1; eq(word(), ["IN SYNC", "green", false], "selected = active -> IN SYNC, solid green");
+rs.S.req.ptn = 5; eq(word(), ["SELECTED", "amber", true], "selected but not sent -> SELECTED, hollow amber");
+rs.S.pending = true; rs.S.pendingSince = Date.now(); eq(word(), ["QUEUED", "amber", false], "pending -> QUEUED, solid amber");
+rs.S.pendingSince = Date.now() - 21000; eq(word(), ["NOT CONFIRMED", "amber", true], "pending > 20 s -> NOT CONFIRMED, hollow amber");
+log.length = 0; rs.repaint();
+eq([lastStyle("wordbg", "bgfillcolor"), lastStyle("wordc", "textcolor")], [rs.STYLE.recess.concat([1]), rs.STYLE.amber.concat([1])], "hollow word = dark fill, coloured text");
+rs.S.pending = false; rs.S.req.ptn = 1;
+
+// 18. Live transport: RUN lamp red while playing, BPM and bar.beat sent once per change
+log.length = 0; rs.playing(1); eq(lastStyle("run", "textcolor"), rs.STYLE.red.concat([1]), "playing -> RUN lamp red");
+log.length = 0; rs.tempo(123.456); eq([uiMsgs("bpm").map(function (m) { return m[2]; }), uiMsgs("perfbpm")[0][2]], [[123.46], "123.5"], "tempo -> BPM box (set) and PERF text");
+log.length = 0; rs.barbeat(12, 3); rs.barbeat(12, 3); rs.barbeat(12, 3); eq(uiMsgs("bb").map(function (m) { return m[2]; }), ["12.3"], "bar.beat polled 3x, sent once");
+rs.barbeat(12, 4); eq(uiMsgs("bb").length, 2, "next beat -> sent again");
+rs.playing(0);
+
+// 19. text budgets: worst-case lines fit their boxes (Arial ~0.6 em per char; widths from the builder)
+function fits(text, px, width, msgText) { eq(text.length * px * 0.6 <= width, true, msgText + " (" + text.length + " chars @" + px + " px <= " + width + ")"); }
+rs.S.active = { ptn: 127, kitSlot: 127, kitName: "WWWWWWWWWWWWWWW", when: 0 }; rs.S.kits[127] = "WWWWWWWWWWWWWWW"; rs.S.links[127] = 127;
+rs.S.scan = { total: 256, done: 120 }; rs.S.notesptn = true; rs.S.autokit = true; rs.S.chan = 16; rs.S.kitSel = 127;
+rs.S.pending = true; rs.S.sent = 126; rs.S.pendingSince = Date.now() - 15000; log.length = 0; rs.repaint();
+fits(uiMsgs("l1")[0][2], 14, 508, "ACTIVE line");
+fits(uiMsgs("l2")[0][2], 12, 508, "QUEUED line");
+fits(uiMsgs("l3")[0][2], 9, 508, "third line");
+fits(uiMsgs("kitsel")[0][2], 12, 410, "selected-kit line");
+rs.S.pendingSince = Date.now() - 25000; log.length = 0; rs.refresh(); fits(uiMsgs("l2")[0][2], 12, 508, "NOT CONFIRMED line");
 
 console.log(fails ? fails + " FAILED" : "all passed");
 process.exit(fails ? 1 : 0);
