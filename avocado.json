@@ -1,0 +1,18 @@
+{
+  "$schema": "https://raw.githubusercontent.com/dorefraim-dev/AvocadoSync/main/docs/avocado.schema.json",
+  "id": "rytm-switcher",
+  "name": "Rytm Switcher",
+  "type": "device",
+  "summary": "Max for Live Rytm track switcher.",
+  "repository": "dorefraim-dev/RytmSwitcher",
+  "platforms": ["macOS"],
+  "architectures": ["arm64"],
+  "tags": ["DRUM", "HARDWARE COMPANION", "MIDI"],
+  "components": [
+    { "kind": "m4l", "path": "Rytm Switcher", "destination": "$ABLETON_USER_LIBRARY/Presets/MIDI Effects/Max MIDI Effect" }
+  ],
+  "build": {
+    "command": "python3 build_rytm_switcher.py --no-install >/dev/null && rm -rf 'build/Rytm Switcher' && mkdir -p 'build/Rytm Switcher' && cp 'Rytm Switcher.amxd' rytmswitcher.js 'build/Rytm Switcher/'",
+    "products": ["build/Rytm Switcher"]
+  }
+}
