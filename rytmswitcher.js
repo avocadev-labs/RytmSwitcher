@@ -1,6 +1,7 @@
 // rytmswitcher.js — Rytm Switcher v0.1 core for the Max for Live device (Max 9 "js" object: ES5 only).
 // inlet 0: control messages from the UI; inlet 1: raw MIDI bytes from [midiin].
-// outlet 0: MIDI bytes -> [midiout]   outlet 1: UI updates   outlet 2: bang -> [midiinfo] port poll   outlet 3: status text
+// outlet 0: MIDI bytes -> [midiout]   outlet 1: UI updates (also -> the PERF window)   outlet 2: bang -> [midiinfo] port poll
+// outlet 3: status text
 //
 // Purpose: switch patterns and kits of the project currently loaded on an Analog Rytm MKII, with the
 // active state read back from the unit. Nothing else (no sound editing, no sample transfer, no audio).
@@ -44,6 +45,7 @@ var S = {
   q: [], inflight: null, lastPoll: { kit: 0, pat: 0 },
   io: { inName: "?", outName: "?", ok: false },
   conn: { since: 0, lastReply: 0, lastPoll: 0, polled: false, ins: [], outs: [], shown: null },
+  tr: { playing: false, tempo: null, bar: null, beat: null },   // Live's transport, for the strip and the PERF window
   rx: 0, tx: 0, timers: []
 };
 for (var i = 0; i < 128; i++) { S.kits.push(null); S.links.push(null); }
@@ -52,7 +54,30 @@ function now() { return new Date().getTime(); }
 function patName(i) { return i === null || i === undefined ? "—" : BANKS[Math.floor(i / 16)] + ("0" + (i % 16 + 1)).slice(-2); }
 function reqIndex() { return S.req.bank * 16 + S.req.ptn; }
 function ui() { if (typeof outlet === "function") outlet.apply(this, [1].concat(Array.prototype.slice.call(arguments))); }
-function status(text) { if (typeof outlet === "function") outlet(3, "set", text); }
+function status(text) { delete shown.l3; if (typeof outlet === "function") outlet(3, "set", text); }   // l3 shows it until the next refresh
+
+// ---------------------------------------------------------------- perfstyle: the colour language shared by the Avocado M4L devices
+// red = playing/sent, green = confirmed by the unit, amber = pending/warning, grey = off; HOLLOW = assumed (the unit has
+// not confirmed it, e.g. last-known state while disconnected). Values match the other devices' panels.
+var STYLE = {
+  red: [0.92, 0.24, 0.20], green: [0.35, 0.85, 0.45], amber: [1.0, 0.70, 0.18], grey: [0.42, 0.43, 0.45],
+  dark: [0.30, 0.31, 0.32], empty: [0.19, 0.20, 0.21], recess: [0.11, 0.12, 0.13], ink: [0.08, 0.08, 0.09]
+};
+var DOT = { solid: "\u25CF", hollow: "\u25CB" };
+// dot state code -> look: 0 other, 1 loaded, 2 queued, 3 empty pattern, 4 loaded but assumed (Rytm not connected)
+var DOT_LOOK = [["dark", "solid"], ["green", "solid"], ["amber", "solid"], ["empty", "solid"], ["green", "hollow"]];
+
+// ---------------------------------------------------------------- change-only display: every Max UI message costs a redraw,
+// and refresh() runs on every sysex reply, so a message is sent only when its content differs from the last one sent.
+var shown = {};
+function showText(sel, text) { if (shown[sel] === text) return; shown[sel] = text; ui(sel, text); }
+function showStyle(sel, msgName, values) {
+  var key = sel + " " + msgName, sig = values.join(" ");
+  if (shown[key] === sig) return;
+  shown[key] = sig; ui.apply(this, [sel, msgName].concat(values));
+}
+function rgba(name) { return STYLE[name].concat([1]); }
+function repaint() { shown = {}; refresh(); showTransport(); }   // the PERF window opened, or the device re-initialised
 
 // ---------------------------------------------------------------- timers (Task when inside Max, a manual list in tests)
 function later(fn, ms) {
@@ -234,17 +259,17 @@ function pollPorts(t) {                       // judge the lists of the previous
   S.conn.ins.length = 0; S.conn.outs.length = 0; S.conn.polled = true;
   if (typeof outlet === "function") outlet(2, "bang");
 }
-function showConn(ok) { if (ok !== S.conn.shown) { S.conn.shown = ok; ui("conn", ok ? 1 : 0); } }
+function showConn(ok) { if (ok !== S.conn.shown) { S.conn.shown = ok; ui("conn", ok ? 1 : 0); refresh(); } }
 
 // ---------------------------------------------------------------- lifecycle
 var ticker = null;
 function init() {                         // from live.thisdevice. Transmits NOTHING until armed.
-  S.armed = false; S.conn.since = now(); refresh(); pushKitMenu(); readio();
+  S.armed = false; S.conn.since = now(); shown = {}; refresh(); showTransport(); pushKitMenu(); readio(); observeLive();
   later(arm, ARM_MS);
   if (typeof Task === "function" && !ticker) { ticker = new Task(tick, this); ticker.interval = TICK_MS; ticker.repeat(); }
 }
-function arm() { S.armed = true; ui("armdot", 1); scankits(); refresh(); }
-function disarm() { S.armed = false; ui("armdot", 0); refresh(); }
+function arm() { S.armed = true; scankits(); refresh(); }
+function disarm() { S.armed = false; refresh(); }
 function readio() {
   if (typeof LiveAPI !== "function") return;
   try {
@@ -257,32 +282,85 @@ function readio() {
 }
 
 // ---------------------------------------------------------------- UI text
-function refresh() {
-  var req = reqIndex(), act = S.active.ptn;
-  var kitTxt = S.active.kitSlot === null ? "kit —" : "kit " + (S.active.kitSlot + 1) + (S.active.kitName ? "  " + S.active.kitName : "");
-  ui("l1", "ACTIVE  " + patName(act) + "    " + kitTxt);
-  var l2;
-  if (!S.armed) l2 = "arming… nothing is sent on load";
-  else if (S.pending) {
+function dotState(i) {                    // pad i (0..15) of the bank shown in the UI
+  var idx = S.req.bank * 16 + i;
+  if (S.active.ptn === idx) return S.conn.shown === false ? 4 : 1;
+  if (S.pending && S.sent === idx) return 2;
+  return S.links[idx] === UNUSED ? 3 : 0;
+}
+// the one-word unit state for the strip and the PERF window; hollow = not backed by a fresh reply from the unit
+function stateWord() {
+  if (S.conn.shown === false) return { word: "NO RYTM", colour: "grey", hollow: true };
+  if (!S.armed) return { word: "ARMING", colour: "grey", hollow: true };
+  if (S.pending) return now() - S.pendingSince > PENDING_STALE_MS ? { word: "NOT CONFIRMED", colour: "amber", hollow: true }
+                                                                  : { word: "QUEUED", colour: "amber", hollow: false };
+  if (S.active.ptn === null) return { word: "WAITING", colour: "grey", hollow: true };
+  if (reqIndex() !== S.active.ptn) return { word: "SELECTED", colour: "amber", hollow: true };
+  return { word: "IN SYNC", colour: "green", hollow: false };
+}
+function line2() {
+  if (!S.armed) return "arming… nothing is sent on load";
+  if (S.pending) {
+    if (now() - S.pendingSince > PENDING_STALE_MS) return "NOT CONFIRMED  " + patName(S.sent) + "  — PRG CH RECEIVE on? channel " + S.chan + "?";
     var age = Math.round((now() - S.pendingSince) / 1000);
-    l2 = "QUEUED  " + patName(S.sent) + "  — waiting for the Rytm to switch" + (age > 2 ? " (" + age + " s: pattern end / CHNG, or stopped?)" : "");
-    if (now() - S.pendingSince > PENDING_STALE_MS) l2 = "NOT CONFIRMED  " + patName(S.sent) + "  — is PRG CH RECEIVE on and the channel " + S.chan + "?";
-  } else if (act !== null && req !== act) l2 = "selected " + patName(req) + "  (not sent yet)";
-  else l2 = act === null ? "waiting for the first reply from the Rytm" : "in sync";
-  ui("l2", l2);
-  var link = act !== null ? S.links[act] : null;
-  ui("l3", (S.scan.total && S.scan.done < S.scan.total ? "scanning " + S.scan.done + "/" + S.scan.total + "   " : "")
+    return "QUEUED  " + patName(S.sent) + "  — waiting for the Rytm" + (age > 2 ? " (" + age + " s: pattern end / CHNG?)" : "");
+  }
+  var act = S.active.ptn, req = reqIndex();
+  if (act !== null && req !== act) return "selected " + patName(req) + "  (not sent yet)";
+  return act === null ? "waiting for the first reply from the Rytm" : "in sync";
+}
+function kitText() {
+  return S.active.kitSlot === null ? "kit —" : "kit " + (S.active.kitSlot + 1) + (S.active.kitName ? "  " + S.active.kitName : "");
+}
+function refresh() {
+  var act = S.active.ptn, link = act !== null ? S.links[act] : null;
+  showText("l1", "ACTIVE  " + patName(act) + "    " + kitText());
+  showText("l2", line2());
+  showText("l3", (S.scan.total && S.scan.done < S.scan.total ? "scanning " + S.scan.done + "/" + S.scan.total + "   " : "")
     + "pattern's own kit: " + (link === null || link === undefined ? "—" : (link === UNUSED ? "none (empty pattern)" : (link + 1) + " " + (S.kits[link] || "")))
     + "    PC ch " + S.chan + (S.notesptn ? "   notes→ptn" : "") + (S.autokit ? "   auto-kit" : ""));
-  ui("kitsel", "selected kit " + (S.kitSel + 1) + "  " + (S.kits[S.kitSel] || "") + (S.active.kitSlot === S.kitSel && S.active.kitName === S.kits[S.kitSel] ? "  (loaded)" : ""));
+  showText("kitsel", "selected kit " + (S.kitSel + 1) + "  " + (S.kits[S.kitSel] || "") + (S.active.kitSlot === S.kitSel && S.active.kitName === S.kits[S.kitSel] ? "  (loaded)" : ""));
   for (var i = 0; i < 16; i++) {
-    var idx = S.req.bank * 16 + i, st = 0;
-    if (act === idx) st = 1; else if (S.pending && S.sent === idx) st = 2; else if (S.links[idx] === UNUSED) st = 3;
-    ui("dot" + i, st);
+    var look = DOT_LOOK[dotState(i)];
+    showStyle("dot" + i, "set", [DOT[look[1]]]);
+    showStyle("dot" + i, "textcolor", rgba(look[0]));
   }
+  showStyle("armdot", "textcolor", rgba(S.armed ? "green" : "dark"));
+  var w = stateWord();
+  showText("word", w.word);
+  showStyle("wordc", "textcolor", rgba(w.hollow ? w.colour : "ink"));
+  showStyle("wordbg", "bgfillcolor", rgba(w.hollow ? "recess" : w.colour));
+  showStyle("wordbg", "bordercolor", rgba(w.colour));
+  showText("perfptn", patName(act));
+  showText("perfq", S.pending ? patName(S.sent) : "—");
+  showText("perfkit", kitText());
+  showText("perfbank", "BANK " + BANKS[S.req.bank]);
+}
+
+// ---------------------------------------------------------------- Live transport (read-only, except the BPM box)
+function showTransport() {
+  showStyle("run", "textcolor", rgba(S.tr.playing ? "red" : "dark"));
+  if (S.tr.tempo !== null) { showText("bpm", S.tr.tempo); showText("perfbpm", S.tr.tempo.toFixed(1)); }
+  showText("bb", S.tr.bar === null ? "—" : S.tr.bar + "." + S.tr.beat);
+}
+function playing(f) { S.tr.playing = !!f; showTransport(); refresh(); }
+function tempo(bpm) { S.tr.tempo = Math.round(bpm * 100) / 100; showTransport(); }
+function barbeat(bar, beat) { S.tr.bar = Math.round(bar); S.tr.beat = Math.round(beat); showTransport(); }   // ~20 calls/s, ~1 output/beat
+var liveObs = [];
+function observeLive() {                   // Live's tempo and play state; LiveAPI exists only after live.thisdevice has banged
+  if (typeof LiveAPI !== "function" || liveObs.length) return;
+  [["tempo", tempo], ["is_playing", playing]].forEach(function (p) {
+    var o = new LiveAPI(function (a) { if (a[0] === p[0]) p[1](a[1]); }, "live_set");
+    o.property = p[0]; liveObs.push(o);
+  });
+}
+function settempo(bpm) {                   // the BPM box writes Live's tempo; the observer echoes it back with "set" (no loop)
+  if (typeof LiveAPI !== "function") return;
+  new LiveAPI(null, "live_set").set("tempo", Math.max(20, Math.min(999, bpm)));
 }
 
 if (typeof module !== "undefined") module.exports = { S: S, midiByte: midiByte, bank: bank, pattern: pattern, selectIndex: selectIndex, send: send,
   chan: chan, notesptn: notesptn, kit: kit, kitmenu: kitmenu, autokit: autokit, loadkit: loadkit, scan: scan, scankits: scankits,
   init: init, arm: arm, disarm: disarm, tick: tick, flushTimers: flushTimers, refresh: refresh, unpack: unpack, dumpHeader: dumpHeader, patName: patName,
-  isRytmPort: isRytmPort, portPresence: portPresence, isConnected: isConnected, portin: portin, portout: portout, pollPorts: pollPorts };
+  isRytmPort: isRytmPort, portPresence: portPresence, isConnected: isConnected, portin: portin, portout: portout, pollPorts: pollPorts,
+  dotState: dotState, stateWord: stateWord, repaint: repaint, playing: playing, tempo: tempo, barbeat: barbeat, STYLE: STYLE, DOT: DOT };
