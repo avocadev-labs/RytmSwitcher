@@ -4,7 +4,7 @@
   "name": "Rytm Switcher",
   "type": "device",
   "summary": "Max for Live Rytm track switcher.",
-  "repository": "dorefraim-dev/RytmSwitcher",
+  "repository": "avocadev-labs/RytmSwitcher",
   "platforms": ["macOS"],
   "architectures": ["arm64"],
   "tags": ["DRUM", "HARDWARE COMPANION", "MIDI"],
